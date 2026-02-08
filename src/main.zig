@@ -50,15 +50,15 @@ pub fn main() !void {
     var running = true;
     xdg_surface.setListener(*wl.Surface, xdgSurfaceListener, surface);
     xdg_toplevel.setListener(*bool, xdgToplevelListener, &running);
-
     surface.commit();
-    if (wl_display.dispatch() != .SUCCESS) return error.BLEH;
+
+    if (wl_display.dispatch() != .SUCCESS) return error.XdgListenerDispatchError;
 
     surface.attach(try getBuf(ctx), 0, 0);
     surface.commit();
 
     while (running) {
-        if (wl_display.dispatch() != .SUCCESS) return error.SHIT;
+        if (wl_display.dispatch() != .SUCCESS) return error.DisplayDispatchError;
     }
 }
 
@@ -102,8 +102,10 @@ fn getBuf(ctx: Context) !*wl.Buffer {
     const stride = width * 4;
     const size = stride * height;
 
-    const fd = try std.posix.memfd_create("hello-zig-wayland", 0);
+    const fd = try std.posix.memfd_create("hello-wayland", 0);
+
     try std.posix.ftruncate(fd, size);
+
     const data = try std.posix.mmap(
         null,
         size,
@@ -114,18 +116,28 @@ fn getBuf(ctx: Context) !*wl.Buffer {
     );
     defer std.posix.munmap(data);
 
-    var i: u32 = 0;
-    var j: u32 = 0;
-    while (i + 4 < data.len) : (i += 4) {
-        if (j & 2 == 0) {
-            data[i .. i + 4][0..4].* = .{ 0xff, 0x00, 0x00, 0xff };
-        } else {
-            data[i .. i + 4][0..4].* = .{ 0x00, 0xff, 0x00, 0xff };
+    const t = 33;
+    for (0..height) |i| {
+        const y: u32 = @intCast(i);
+
+        var x: usize = 0;
+        while (x < width) : (x += 2) {
+            const xx: u32 = @intCast(x);
+
+            const y0: u8 = @intCast((y + xx + t) % 255);
+            const y1: u8 = @intCast((y + xx + 1 + t) % 255);
+            const u: u8 = @intCast((t + y) % 255);
+            const v: u8 = @intCast((xx + t) % 255);
+
+            const base = i * stride + x * 2;
+            data[base + 0] = y0;
+            data[base + 1] = u;
+            data[base + 2] = y1;
+            data[base + 3] = v;
         }
-        j += 1;
     }
 
     const pool = try ctx.shm.?.createPool(fd, size);
     defer pool.destroy();
-    return try pool.createBuffer(0, width, height, stride, .argb8888);
+    return try pool.createBuffer(0, width, height, stride, .xrgb8888);
 }
