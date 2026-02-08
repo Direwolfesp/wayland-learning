@@ -16,7 +16,10 @@ const Context = struct {
 
 pub fn main() !void {
     const wl_display = try wl.Display.connect(null);
+    defer wl_display.disconnect();
+
     const wl_registry = try wl_display.getRegistry();
+    defer wl_registry.destroy();
 
     var ctx: Context = .{};
     wl_registry.setListener(*Context, registryListener, &ctx);
@@ -48,6 +51,7 @@ pub fn main() !void {
     surface.commit();
 
     var running = true;
+
     xdg_surface.setListener(*wl.Surface, xdgSurfaceListener, surface);
     xdg_toplevel.setListener(*bool, xdgToplevelListener, &running);
     surface.commit();
