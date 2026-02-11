@@ -35,6 +35,9 @@ pub fn main() !void {
     const wm_base = ctx.wm_base orelse return error.NoXdgWmBase;
     defer wm_base.destroy();
 
+    // set listener to confirm ping events
+    wm_base.setListener(*Context, wmBaseListener, &ctx);
+
     const surface = try compositor.createSurface();
     defer surface.destroy();
 
@@ -81,6 +84,14 @@ fn registryListener(reg: *wl.Registry, event: wl.Registry.Event, data: *Context)
             }
         },
         .global_remove => {},
+    }
+}
+
+fn wmBaseListener(wm_base: *xdg.WmBase, event: xdg.WmBase.Event, _: *Context) void {
+    switch (event) {
+        .ping => |p| {
+            wm_base.pong(p.serial);
+        },
     }
 }
 
