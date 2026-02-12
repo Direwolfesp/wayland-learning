@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const wayland = @import("wayland");
 
+const wayland = @import("wayland");
 const wl = wayland.client.wl;
 const ext = wayland.client.ext;
 const xdg = wayland.client.xdg;
@@ -41,11 +41,18 @@ pub fn main() !void {
     const surface = try compositor.createSurface();
     defer surface.destroy();
 
+    // xdg_surface will provide our desired role
     const xdg_surface = try wm_base.getXdgSurface(surface);
     defer xdg_surface.destroy();
 
+    // create the role that will be given to our wl_surface
     const xdg_toplevel = try xdg_surface.getToplevel();
     defer xdg_toplevel.destroy();
+
+    var running = true;
+    xdg_toplevel.setTitle("Dire's Window");
+    xdg_toplevel.setAppId("org.freedesktop.Bleh");
+    xdg_toplevel.setListener(*bool, xdgToplevelListener, &running);
 
     const decoration_toplevel = try zxdg_decoration.getToplevelDecoration(xdg_toplevel);
     defer decoration_toplevel.destroy();
@@ -53,15 +60,14 @@ pub fn main() !void {
     decoration_toplevel.setMode(.server_side);
     surface.commit();
 
-    var running = true;
-
     xdg_surface.setListener(*wl.Surface, xdgSurfaceListener, surface);
-    xdg_toplevel.setListener(*bool, xdgToplevelListener, &running);
     surface.commit();
 
     if (wl_display.dispatch() != .SUCCESS) return error.XdgListenerDispatchError;
 
-    surface.attach(try getBuf(ctx), 0, 0);
+    const buffer = try getBuf(shm);
+    surface.attach(buffer, 0, 0);
+    surface.damage(0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
     surface.commit();
 
     while (running) {
@@ -89,9 +95,7 @@ fn registryListener(reg: *wl.Registry, event: wl.Registry.Event, data: *Context)
 
 fn wmBaseListener(wm_base: *xdg.WmBase, event: xdg.WmBase.Event, _: *Context) void {
     switch (event) {
-        .ping => |p| {
-            wm_base.pong(p.serial);
-        },
+        .ping => |p| wm_base.pong(p.serial),
     }
 }
 
@@ -111,11 +115,12 @@ fn xdgToplevelListener(_: *xdg.Toplevel, event: xdg.Toplevel.Event, running: *bo
     }
 }
 
-fn getBuf(ctx: Context) !*wl.Buffer {
+fn getBuf(wl_shm: *wl.Shm) !*wl.Buffer {
+    const NUM_BUFFERS = 1;
     const width = 1270;
     const height = 720;
     const stride = width * 4;
-    const size = stride * height;
+    const size = (stride * height) * NUM_BUFFERS;
 
     const fd = try std.posix.memfd_create("hello-wayland", 0);
 
@@ -131,10 +136,18 @@ fn getBuf(ctx: Context) !*wl.Buffer {
     );
     defer std.posix.munmap(data);
 
+    renderBuffer(data, width, height, stride);
+
+    const pool = try wl_shm.createPool(fd, size);
+    defer pool.destroy();
+
+    return try pool.createBuffer(0, width, height, stride, .xrgb8888);
+}
+
+fn renderBuffer(buffer: []u8, width: u32, height: u32, stride: u32) void {
     const t = 33;
     for (0..height) |i| {
         const y: u32 = @intCast(i);
-
         var x: usize = 0;
         while (x < width) : (x += 2) {
             const xx: u32 = @intCast(x);
@@ -145,14 +158,10 @@ fn getBuf(ctx: Context) !*wl.Buffer {
             const v: u8 = @intCast((xx + t) % 255);
 
             const base = i * stride + x * 2;
-            data[base + 0] = y0;
-            data[base + 1] = u;
-            data[base + 2] = y1;
-            data[base + 3] = v;
+            buffer[base + 0] = y0;
+            buffer[base + 1] = u;
+            buffer[base + 2] = y1;
+            buffer[base + 3] = v;
         }
     }
-
-    const pool = try ctx.shm.?.createPool(fd, size);
-    defer pool.destroy();
-    return try pool.createBuffer(0, width, height, stride, .xrgb8888);
 }
