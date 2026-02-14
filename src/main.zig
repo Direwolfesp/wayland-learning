@@ -1,3 +1,14 @@
+//! 1. Bind to wl_compositor and use it to create a wl_surface.
+//! 2. Bind to xdg_wm_base and use it to create an xdg_surface with your wl_surface.
+//! 3. Create an xdg_toplevel from the xdg_surface with xdg_surface.get_toplevel.
+//! 4. Configure a listener for the xdg_surface and await the configure event.
+//! 5. Bind to the buffer allocation mechanism of your choosing (such as wl_shm)
+//!    and allocate a shared buffer, then render your content to it.
+//! 6. Use wl_surface.attach to attach the wl_buffer to the wl_surface.
+//! 7. Use xdg_surface.ack_configure, passing it the serial from configure,
+//!    acknowledging that you have prepared a suitable frame.
+//! 8. Send a wl_surface.commit request.
+
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -8,36 +19,49 @@ const xdg = wayland.client.xdg;
 const zxdg = wayland.client.zxdg;
 
 const Context = struct {
-    compositor: ?*wl.Compositor = null,
+    // globals
+    display: ?*wl.Display = null,
+    registry: ?*wl.Registry = null,
     shm: ?*wl.Shm = null,
+    compositor: ?*wl.Compositor = null,
     wm_base: ?*xdg.WmBase = null,
-    zxdg_decoration: ?*zxdg.DecorationManagerV1 = null,
+    zxdg_decoration: ?*zxdg.DecorationManagerV1 = null, // testing
+
+    // objects
+    surface: ?*wl.Surface = null,
+    xdg_surface: ?*xdg.Surface = null,
+    xdg_toplevel: ?*xdg.Toplevel = null,
 };
 
 pub fn main() !void {
+    var client_context: Context = .{};
     const wl_display = try wl.Display.connect(null);
     defer wl_display.disconnect();
 
     const wl_registry = try wl_display.getRegistry();
     defer wl_registry.destroy();
 
-    var ctx: Context = .{};
-    wl_registry.setListener(*Context, registryListener, &ctx);
+    client_context.display = wl_display;
+    client_context.registry = wl_registry;
+
+    // set a registry listener to bind to all desired globals
+    wl_registry.setListener(*Context, registryListener, &client_context);
     if (wl_display.roundtrip() != .SUCCESS) return error.SetListenerFailed;
 
     // unpack all the optionals
-    const shm = ctx.shm orelse return error.NoWlShm;
+    const shm = client_context.shm orelse return error.NoWlShm;
     defer shm.destroy();
-    const zxdg_decoration = ctx.zxdg_decoration orelse return error.NoDecoration;
+    const zxdg_decoration = client_context.zxdg_decoration orelse return error.NoDecoration;
     defer zxdg_decoration.destroy();
-    const compositor = ctx.compositor orelse return error.NoWlCompositor;
+    const compositor = client_context.compositor orelse return error.NoWlCompositor;
     defer compositor.destroy();
-    const wm_base = ctx.wm_base orelse return error.NoXdgWmBase;
+    const wm_base = client_context.wm_base orelse return error.NoXdgWmBase;
     defer wm_base.destroy();
 
-    // set listener to confirm ping events
-    wm_base.setListener(*Context, wmBaseListener, &ctx);
+    // set listener to confirm ping events. (avoids having an 'unresponsive' window)
+    wm_base.setListener(*Context, wmBaseListener, &client_context);
 
+    // ask the compositor for a surface
     const surface = try compositor.createSurface();
     defer surface.destroy();
 
@@ -49,29 +73,67 @@ pub fn main() !void {
     const xdg_toplevel = try xdg_surface.getToplevel();
     defer xdg_toplevel.destroy();
 
+    client_context.surface = surface;
+    client_context.xdg_surface = xdg_surface;
+    client_context.xdg_toplevel = xdg_toplevel;
+
+    // configure our toplevel window
     var running = true;
     xdg_toplevel.setTitle("Dire's Window");
     xdg_toplevel.setAppId("org.freedesktop.Bleh");
     xdg_toplevel.setListener(*bool, xdgToplevelListener, &running);
 
-    const decoration_toplevel = try zxdg_decoration.getToplevelDecoration(xdg_toplevel);
-    defer decoration_toplevel.destroy();
-
-    decoration_toplevel.setMode(.server_side);
-    surface.commit();
-
-    xdg_surface.setListener(*wl.Surface, xdgSurfaceListener, surface);
+    xdg_surface.setListener(*Context, xdgSurfaceListener, &client_context);
     surface.commit();
 
     if (wl_display.dispatch() != .SUCCESS) return error.XdgListenerDispatchError;
 
-    const buffer = try getBuf(shm);
+    const buffer = try drawFrame(shm);
+    buffer.setListener(*anyopaque, wlBufferListener, &.{});
     surface.attach(buffer, 0, 0);
     surface.damage(0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
     surface.commit();
 
+    // change title interactively
+    var stdin_buf: [1024]u8 = undefined;
+    var stdin = std.fs.File.stdin().reader(&stdin_buf);
+    try spawnTitleChanger(&stdin.interface, &client_context);
+
     while (running) {
         if (wl_display.dispatch() != .SUCCESS) return error.DisplayDispatchError;
+    }
+}
+
+/// change title interactively
+fn spawnTitleChanger(stdin: *std.Io.Reader, client_context: *Context) !void {
+    _ = try std.Thread.spawn(.{}, changeTitle, .{
+        stdin,
+        client_context.xdg_toplevel orelse return error.MissingToplevel,
+        client_context.surface orelse return error.MissingSurface,
+    });
+}
+
+fn changeTitle(source: *std.Io.Reader, toplevel: *xdg.Toplevel, surface: *wl.Surface) void {
+    while (true) {
+        std.debug.print("Enter window title > ", .{});
+        if (source.takeDelimiterInclusive('\n')) |line| {
+            line[line.len - 1] = 0x00;
+            toplevel.setTitle(@ptrCast(line));
+            surface.commit();
+        } else |err| {
+            std.log.err("{t}", .{err});
+            break;
+        }
+    }
+}
+
+/// This is sent by the compositor when the buffer is no longer needed
+fn wlBufferListener(buffer: *wl.Buffer, event: wl.Buffer.Event, _: *anyopaque) void {
+    switch (event) {
+        .release => {
+            std.log.debug("Destroying buffer", .{});
+            buffer.destroy();
+        },
     }
 }
 
@@ -99,23 +161,32 @@ fn wmBaseListener(wm_base: *xdg.WmBase, event: xdg.WmBase.Event, _: *Context) vo
     }
 }
 
-fn xdgSurfaceListener(xdg_surface: *xdg.Surface, event: xdg.Surface.Event, surface: *wl.Surface) void {
+fn xdgSurfaceListener(xdg_surface: *xdg.Surface, event: xdg.Surface.Event, ctx: *Context) void {
     switch (event) {
         .configure => |configure| {
             xdg_surface.ackConfigure(configure.serial);
-            surface.commit();
+            if (ctx.surface) |surface| surface.commit();
         },
     }
 }
 
 fn xdgToplevelListener(_: *xdg.Toplevel, event: xdg.Toplevel.Event, running: *bool) void {
     switch (event) {
-        .configure => {},
-        .close => running.* = false,
+        .configure => |conf| {
+            std.log.debug("Resized to x={d}, y={d}, data={any}", .{
+                conf.width,
+                conf.height,
+                conf.states.slice(u32),
+            });
+        },
+        .close => {
+            std.log.debug("Closing window, Bye :3", .{});
+            running.* = false;
+        },
     }
 }
 
-fn getBuf(wl_shm: *wl.Shm) !*wl.Buffer {
+fn drawFrame(wl_shm: *wl.Shm) !*wl.Buffer {
     const NUM_BUFFERS = 1;
     const width = 1270;
     const height = 720;
