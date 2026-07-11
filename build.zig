@@ -35,14 +35,14 @@ pub fn build(b: *Build) !void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
             .imports = &.{
                 .{ .name = "wayland", .module = wayland },
             },
         }),
     });
 
-    exe.linkLibC();
-    exe.linkSystemLibrary("wayland-client");
+    exe.root_module.linkSystemLibrary("wayland-client", .{});
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);

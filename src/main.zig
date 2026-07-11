@@ -33,7 +33,9 @@ const Context = struct {
     xdg_toplevel: ?*xdg.Toplevel = null,
 };
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+
     var client_context: Context = .{};
     const wl_display = try wl.Display.connect(null);
     defer wl_display.disconnect();
@@ -96,7 +98,7 @@ pub fn main() !void {
 
     // change title interactively
     var stdin_buf: [1024]u8 = undefined;
-    var stdin = std.fs.File.stdin().reader(&stdin_buf);
+    var stdin = std.Io.File.stdin().reader(io, &stdin_buf);
     try spawnTitleChanger(&stdin.interface, &client_context);
 
     while (running) {
@@ -195,12 +197,14 @@ fn drawFrame(wl_shm: *wl.Shm) !*wl.Buffer {
 
     const fd = try std.posix.memfd_create("hello-wayland", 0);
 
-    try std.posix.ftruncate(fd, size);
+    if (std.os.linux.errno(std.os.linux.ftruncate(fd, size)) != .SUCCESS) {
+        return error.TruncateFailed;
+    }
 
     const data = try std.posix.mmap(
         null,
         size,
-        std.posix.PROT.READ | std.posix.PROT.WRITE,
+        .{ .READ = true, .WRITE = true },
         .{ .TYPE = .SHARED },
         fd,
         0,
