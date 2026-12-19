@@ -51,14 +51,14 @@ pub fn main(init: std.process.Init) !void {
     if (wl_display.roundtrip() != .SUCCESS) return error.SetListenerFailed;
 
     // unpack all the optionals
-    const shm = client_context.shm orelse return error.NoWlShm;
-    defer shm.destroy();
-    const zxdg_decoration = client_context.zxdg_decoration orelse return error.NoDecoration;
-    defer zxdg_decoration.destroy();
     const compositor = client_context.compositor orelse return error.NoWlCompositor;
     defer compositor.destroy();
     const wm_base = client_context.wm_base orelse return error.NoXdgWmBase;
     defer wm_base.destroy();
+    const shm = client_context.shm orelse return error.NoWlShm;
+    defer shm.destroy();
+    const zxdg_decoration = client_context.zxdg_decoration orelse return error.NoDecoration;
+    defer zxdg_decoration.destroy();
 
     // set listener to confirm ping events. (avoids having an 'unresponsive' window)
     wm_base.setListener(*Context, wmBaseListener, &client_context);
@@ -117,7 +117,7 @@ fn spawnTitleChanger(stdin: *std.Io.Reader, client_context: *Context) !void {
 
 fn changeTitle(source: *std.Io.Reader, toplevel: *xdg.Toplevel, surface: *wl.Surface) void {
     while (true) {
-        std.debug.print("Enter window title > ", .{});
+        std.debug.print("Enter window title> ", .{});
         if (source.takeDelimiterInclusive('\n')) |line| {
             line[line.len - 1] = 0x00;
             toplevel.setTitle(@ptrCast(line));

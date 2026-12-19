@@ -1,15 +1,14 @@
 const std = @import("std");
 const Build = std.Build;
 
-const Scanner = @import("wayland").Scanner;
+const wl = @import("wayland");
 
 pub fn build(b: *Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const scanner = Scanner.create(b, .{});
-    const wayland = b.createModule(.{ .root_source_file = scanner.result });
-
+    // create way
+    const scanner = wl.Scanner.create(b, .{});
     scanner.addSystemProtocol("stable/xdg-shell/xdg-shell.xml");
     scanner.addSystemProtocol("staging/ext-session-lock/ext-session-lock-v1.xml");
     scanner.addSystemProtocol("staging/ext-workspace/ext-workspace-v1.xml");
@@ -29,6 +28,12 @@ pub fn build(b: *Build) !void {
     scanner.generate("xdg_wm_base", 3);
     scanner.generate("zxdg_decoration_manager_v1", 1);
 
+    const wayland_mod = b.createModule(.{
+        .root_source_file = scanner.result,
+        .optimize = optimize,
+        .target = target,
+    });
+
     const exe = b.addExecutable(.{
         .name = "main",
         .root_module = b.createModule(.{
@@ -37,7 +42,7 @@ pub fn build(b: *Build) !void {
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{
-                .{ .name = "wayland", .module = wayland },
+                .{ .name = "wayland", .module = wayland_mod },
             },
         }),
     });
@@ -49,8 +54,5 @@ pub fn build(b: *Build) !void {
     const run_step = b.step("run", "Run this crap");
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
-
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 }
