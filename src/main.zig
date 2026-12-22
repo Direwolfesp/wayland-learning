@@ -25,12 +25,15 @@ const Context = struct {
     shm: ?*wl.Shm = null,
     compositor: ?*wl.Compositor = null,
     wm_base: ?*xdg.WmBase = null,
-    zxdg_decoration: ?*zxdg.DecorationManagerV1 = null, // testing
+    seat: ?*wl.Seat = null,
+    data_control_manager: ?*ext.DataControlManagerV1 = null,
 
     // objects
     surface: ?*wl.Surface = null,
     xdg_surface: ?*xdg.Surface = null,
     xdg_toplevel: ?*xdg.Toplevel = null,
+    wl_pointer: ?*wl.Pointer = null,
+    wl_keyboard: ?*wl.Keyboard = null,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -51,20 +54,37 @@ pub fn main(init: std.process.Init) !void {
     if (wl_display.roundtrip() != .SUCCESS) return error.SetListenerFailed;
 
     // unpack all the optionals
-    const compositor = client_context.compositor orelse return error.NoWlCompositor;
+    const compositor: *wl.Compositor = client_context.compositor orelse return error.NoWlCompositor;
     defer compositor.destroy();
-    const wm_base = client_context.wm_base orelse return error.NoXdgWmBase;
-    defer wm_base.destroy();
-    const shm = client_context.shm orelse return error.NoWlShm;
-    defer shm.destroy();
-    const zxdg_decoration = client_context.zxdg_decoration orelse return error.NoDecoration;
-    defer zxdg_decoration.destroy();
 
+    const wm_base: *xdg.WmBase = client_context.wm_base orelse return error.NoXdgWmBase;
+    defer wm_base.destroy();
     // set listener to confirm ping events. (avoids having an 'unresponsive' window)
     wm_base.setListener(*Context, wmBaseListener, &client_context);
 
+    const shm: *wl.Shm = client_context.shm orelse return error.NoWlShm;
+    defer shm.destroy();
+
+    // grab global seat, and registers the announces keyboard and pointer
+    const wl_seat: *wl.Seat = client_context.seat orelse return error.NoWlSeat;
+    defer wl_seat.destroy();
+    wl_seat.setListener(*Context, wlSeatListener, &client_context);
+
+    const data_control: *ext.DataControlManagerV1 = client_context.data_control_manager orelse
+        return error.NoClipboardSupport;
+    defer data_control.destroy();
+
+    const data_device: *ext.DataControlDeviceV1 = try data_control.getDataDevice(wl_seat);
+    data_device.setListener(*Context, dataDeviceListener, &client_context);
+
+    // poors man wl-copy
+    const data_source: *ext.DataControlSourceV1 = try data_control.createDataSource();
+    data_source.setListener(*Context, dataSourceListener, &client_context);
+    data_source.offer("text/plain");
+    data_device.setSelection(data_source);
+
     // ask the compositor for a surface
-    const surface = try compositor.createSurface();
+    const surface: *wl.Surface = try compositor.createSurface();
     defer surface.destroy();
 
     // xdg_surface will provide our desired role
@@ -100,6 +120,16 @@ pub fn main(init: std.process.Init) !void {
     var stdin_buf: [1024]u8 = undefined;
     var stdin = std.Io.File.stdin().reader(io, &stdin_buf);
     try spawnTitleChanger(&stdin.interface, &client_context);
+
+    // unpack pointer and keyboard
+    const wl_pointer = client_context.wl_pointer orelse return error.MissingPointer;
+    defer wl_pointer.destroy();
+    const wl_keyboard = client_context.wl_keyboard orelse return error.MissingKeyboard;
+    defer wl_keyboard.destroy();
+
+    // process pointer and keyboard events
+    wl_pointer.setListener(*anyopaque, pointerListener, &.{});
+    wl_keyboard.setListener(*anyopaque, keyboardListener, &.{});
 
     while (running) {
         if (wl_display.dispatch() != .SUCCESS) return error.DisplayDispatchError;
@@ -149,8 +179,10 @@ fn registryListener(reg: *wl.Registry, event: wl.Registry.Event, data: *Context)
                 data.shm = reg.bind(g.name, wl.Shm, g.version) catch return;
             } else if (std.mem.orderZ(u8, g.interface, xdg.WmBase.interface.name) == .eq) {
                 data.wm_base = reg.bind(g.name, xdg.WmBase, g.version) catch return;
-            } else if (std.mem.orderZ(u8, g.interface, zxdg.DecorationManagerV1.interface.name) == .eq) {
-                data.zxdg_decoration = reg.bind(g.name, zxdg.DecorationManagerV1, g.version) catch return;
+            } else if (std.mem.orderZ(u8, g.interface, wl.Seat.interface.name) == .eq) {
+                data.seat = reg.bind(g.name, wl.Seat, g.version) catch return;
+            } else if (std.mem.orderZ(u8, g.interface, ext.DataControlManagerV1.interface.name) == .eq) {
+                data.data_control_manager = reg.bind(g.name, ext.DataControlManagerV1, g.version) catch return;
             }
         },
         .global_remove => {},
@@ -238,5 +270,83 @@ fn renderBuffer(buffer: []u8, width: u32, height: u32, stride: u32) void {
             buffer[base + 2] = y1;
             buffer[base + 3] = v;
         }
+    }
+}
+
+fn wlSeatListener(wl_seat: *wl.Seat, event: wl.Seat.Event, ctx: *Context) void {
+    switch (event) {
+        .capabilities => |cap| {
+            if (cap.capabilities.pointer) {
+                ctx.wl_pointer = wl_seat.getPointer() catch unreachable;
+            }
+            if (cap.capabilities.keyboard) {
+                ctx.wl_keyboard = wl_seat.getKeyboard() catch unreachable;
+            }
+        },
+        .name => |n| {
+            std.log.debug("wl_seat name: {s}", .{n.name});
+        },
+    }
+}
+
+fn pointerListener(wl_pointer: *wl.Pointer, event: wl.Pointer.Event, _: *anyopaque) void {
+    _ = wl_pointer;
+    switch (event) {
+        .enter => {
+            std.log.info("Entering window focus", .{});
+        },
+        .leave => {
+            std.log.info("Leaving window focus", .{});
+        },
+        .motion => |m| {
+            std.log.info("Mouse pos: {d}x{d}", .{
+                m.surface_x.toInt(),
+                m.surface_x.toInt(),
+            });
+        },
+        else => {},
+    }
+}
+
+fn keyboardListener(wl_keyboard: *wl.Keyboard, event: wl.Keyboard.Event, _: *anyopaque) void {
+    _ = wl_keyboard;
+    switch (event) {
+        else => {
+            // they seem not trivial to process
+        },
+    }
+}
+
+fn dataDeviceListener(
+    ext_data_device: *ext.DataControlDeviceV1,
+    event: ext.DataControlDeviceV1.Event,
+    _: *Context,
+) void {
+    switch (event) {
+        .data_offer => {},
+        .finished => {
+            ext_data_device.destroy();
+        },
+        .primary_selection => {},
+        .selection => {},
+    }
+}
+
+fn dataSourceListener(
+    ext_data_source: *ext.DataControlSourceV1,
+    event: ext.DataControlSourceV1.Event,
+    _: *Context,
+) void {
+    switch (event) {
+        .cancelled => ext_data_source.destroy(),
+        .send => |send| {
+            if (std.mem.orderZ(u8, send.mime_type, "text/plain") == .eq) {
+                std.log.info("Sending text...", .{});
+                const msg = "Hola esto es un mensaje";
+                if (std.c.errno(std.c.write(send.fd, msg, msg.len)) != .SUCCESS) {
+                    std.log.err("error writing data to clipboard", .{});
+                }
+            }
+        },
     }
 }

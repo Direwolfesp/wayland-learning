@@ -12,21 +12,22 @@ pub fn build(b: *Build) !void {
     scanner.addSystemProtocol("stable/xdg-shell/xdg-shell.xml");
     scanner.addSystemProtocol("staging/ext-session-lock/ext-session-lock-v1.xml");
     scanner.addSystemProtocol("staging/ext-workspace/ext-workspace-v1.xml");
-    scanner.addSystemProtocol("unstable/xdg-decoration/xdg-decoration-unstable-v1.xml");
+    scanner.addSystemProtocol("staging/ext-data-control/ext-data-control-v1.xml");
 
-    // Pass the maximum version implemented by your wayland server or client.
-    // Requests, events, enums, etc. from newer versions will not be generated,
-    // ensuring forwards compatibility with newer protocol xml.
     // This will also generate code for interfaces created using the provided
     // global interface, in this example wl_keyboard, wl_pointer, xdg_surface,
     // xdg_toplevel, etc. would be generated as well.
-    scanner.generate("ext_session_lock_manager_v1", 1);
-    scanner.generate("ext_workspace_manager_v1", 1);
     scanner.generate("wl_compositor", 1);
     scanner.generate("wl_seat", 4);
     scanner.generate("wl_shm", 1);
     scanner.generate("xdg_wm_base", 3);
-    scanner.generate("zxdg_decoration_manager_v1", 1);
+
+    // testing (session and workspace)
+    scanner.generate("ext_session_lock_manager_v1", 1);
+    scanner.generate("ext_workspace_manager_v1", 1);
+
+    // clipboard related global interface
+    scanner.generate("ext_data_control_manager_v1", 1);
 
     const wayland_mod = b.createModule(.{
         .root_source_file = scanner.result,
